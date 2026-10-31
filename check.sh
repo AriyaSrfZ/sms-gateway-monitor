@@ -5,20 +5,17 @@
 
 set -euo pipefail
 
-ENV_FILE="${HOME}/.pfg-monitor.env"
-if [[ ! -f "$ENV_FILE" ]]; then
-  echo "ERROR: $ENV_FILE not found" >&2
-  exit 1
+ENV_FILE="${ENV_FILE:-${HOME}/.pfg-monitor.env}"
+if [[ -f "$ENV_FILE" ]]; then
+  # shellcheck source=/dev/null
+  source "$ENV_FILE"
 fi
-# shellcheck source=/dev/null
-source "$ENV_FILE"
 
-# Required vars from env file:
-# NTFY_TOPIC   e.g. HealthAlerts
-# NTFY_SERVER  e.g. https://ntfy.sh  (no trailing slash)
-
-NTFY_URL="${NTFY_SERVER}/${NTFY_TOPIC}"
-LOG_FILE="${HOME}/pfg-monitor.log"
+NTFY_SERVER="${NTFY_SERVER:-https://ntfy.sh}"
+NTFY_TOPIC="${NTFY_TOPIC:-}"
+NTFY_URL=""
+[[ -n "$NTFY_TOPIC" ]] && NTFY_URL="${NTFY_SERVER}/${NTFY_TOPIC}"
+LOG_FILE="${LOG_FILE:-${HOME}/pfg-monitor.log}"
 TIMEOUT=10  # seconds per check
 
 declare -A SERVICES
@@ -34,6 +31,7 @@ log() {
 
 notify() {
   local title="$1" message="$2" priority="$3" tags="$4"
+  [[ -z "${NTFY_URL:-}" ]] && return 0
   curl -s -o /dev/null \
     -H "Title: ${title}" \
     -H "Priority: ${priority}" \

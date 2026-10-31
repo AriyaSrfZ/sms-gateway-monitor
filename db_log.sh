@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-LOG_FILE="${HOME}/pfg-db.log"
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+LOG_FILE="${LOG_FILE:-${SCRIPT_DIR}/pfg-db.log}"
 TIMEOUT=10
 PG_CONTAINER="pfg-postgres"
 PG_USER="pfg"
@@ -20,9 +21,12 @@ insert_db() {
   local name="$1" status="$2" http_code="$3" elapsed="$4"
   local name_escaped="${name//\'/\'\'}"
   docker exec "${PG_CONTAINER}" psql -U "${PG_USER}" -d "${PG_DB}" -c \
-    "SET timezone = 'Asia/Tehran'; INSERT INTO sms_checks (service, status, http_code, response_time_ms) VALUES ('${name_escaped}', '${status}', ${http_code}, ${elapsed});" \
+    "SET timezone = 'Asia/Tehran'; INSERT INTO sms_checks (service, status, http_code, latency_ms, response_time_ms) VALUES ('${name_escaped}', '${status}', ${http_code}, ${elapsed}, ${elapsed});" \
     > /dev/null 2>&1 \
-    || log "WARN: DB insert failed for ${name} (is pfg-postgres running?)"
+    || docker exec "${PG_CONTAINER}" psql -U "${PG_USER}" -d "${PG_DB}" -c \
+    "SET timezone = 'Asia/Tehran'; INSERT INTO sms_checks (service, status, http_code, latency_ms) VALUES ('${name_escaped}', '${status}', ${http_code}, ${elapsed});" \
+    > /dev/null 2>&1 \
+    || log "WARN: DB insert failed for ${name} (is ${PG_CONTAINER} running?)"
 }
 
 check_and_record() {
@@ -68,6 +72,7 @@ declare -A DNS_SERVERS=(
 )
 
 log_dns_checks() {
+  DNS_PROBE_RESULTS=""
   # Detect physical interface IP to bypass local VPN/TUN fake-IP (e.g. Clash/mihomo)
   local physical_ip bind_opt=()
   physical_ip=$(ip -4 route show table main default 2>/dev/null | grep -oP 'src \K[0-9.]+' | head -n 1 || true)
@@ -109,24 +114,37 @@ log_dns_checks() {
       resolved_sql="'$resolved'"
     fi
 
-    docker exec pfg-postgres psql -U pfg -d pfg_monitor -c \
+    local probe_ip="$resolved"
+    [[ "$probe_ip" == "NULL" ]] && probe_ip=""
+    DNS_PROBE_RESULTS+="${isp}|${dns_ip}|${probe_ip}|${status}|${message}"$'\n'
+
+    # Build resolved_ip value (NULL or quoted string)
+    local resolved_sql
+    if [ "$resolved" = "NULL" ]; then
+      resolved_sql="NULL"
+    else
+      resolved_sql="'$resolved'"
+    fi
+
+    docker exec "${PG_CONTAINER}" psql -U "${PG_USER}" -d "${PG_DB}" -c \
 "SET timezone = 'Asia/Tehran';
 INSERT INTO dns_checks
 (domain, expected_ip, isp_name, dns_server, resolved_ip, status, message)
 VALUES
 ('$DNS_DOMAIN', '$DNS_EXPECTED_IP', '$isp', '$dns_ip',
 $resolved_sql, '$status', '$message');" \
-      >> /home/aria/projects/pfg-sms-monitor/pfg-db.log 2>&1
+      >> "${LOG_FILE}" 2>&1 || log "WARN: DB insert failed for DNS ${isp} (is ${PG_CONTAINER} running?)"
 
-    echo "[$(TZ='Asia/Tehran' date '+%Y-%m-%d %H:%M:%S')] DNS LOG — $isp ($dns_ip): $status | $message" \
-      >> /home/aria/projects/pfg-sms-monitor/pfg-db.log
-    [[ "${LOG_FILE}" != "/home/aria/projects/pfg-sms-monitor/pfg-db.log" ]] && echo "[$(TZ='Asia/Tehran' date '+%Y-%m-%d %H:%M:%S')] DNS LOG — $isp ($dns_ip): $status | $message" >> "${LOG_FILE}"
+    log "DNS LOG — $isp ($dns_ip): $status | $message"
   done
 }
 
 export_dns_json() {
-  local json_file="/home/aria/projects/pfg-sms-monitor/dns_status.json"
-  docker exec "${PG_CONTAINER}" psql -U "${PG_USER}" -d "${PG_DB}" -t -A -c "
+  local json_file="${SCRIPT_DIR}/dns_status.json"
+  local tmp_file="${json_file}.tmp.$$"
+  local exported=false
+
+  if docker exec "${PG_CONTAINER}" psql -U "${PG_USER}" -d "${PG_DB}" -t -A -c "
 SELECT json_build_object(
   'domain', 'sms.persiafava.com',
   'expected_ip', '185.49.84.46',
@@ -143,7 +161,15 @@ SELECT json_build_object(
   FROM dns_checks
   ORDER BY isp_name, checked_at DESC
 ) t;
-" > "${json_file}" 2>/dev/null || true
+" > "${tmp_file}" 2>/dev/null && [[ -s "${tmp_file}" ]]; then
+    mv "${tmp_file}" "${json_file}"
+    exported=true
+  fi
+  rm -f "${tmp_file}"
+
+  if [[ "${exported}" == false && -n "${DNS_PROBE_RESULTS:-}" && -f "${SCRIPT_DIR}/update_dns_json.py" ]]; then
+    echo -n "${DNS_PROBE_RESULTS}" | python3 "${SCRIPT_DIR}/update_dns_json.py" "${json_file}" 2>/dev/null || true
+  fi
 }
 
 log "--- db log start ---"

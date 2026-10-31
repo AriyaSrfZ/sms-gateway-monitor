@@ -1,0 +1,17 @@
+# Logs
+*.log
+pfg-db.log
+pfg-notify.log
+pfg-monitor.log
+
+# Python cache
+__pycache__/
+*.py[cod]
+
+# Backups & patches
+*.backup
+index_backup2.html
+index_fixed_patched.html
+docker/nordrepo.deb
+docker/nordvpn
+docker/docker-compose.yml.backup

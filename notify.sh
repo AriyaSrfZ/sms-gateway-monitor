@@ -24,7 +24,7 @@ log()       { echo "[$(timestamp)] $*" >> "${LOG_FILE}"; }
 
 notify() {
   local title="$1" msg="$2" priority="${3:-high}" tags="${4:-warning}"
-  local url="${NTFY_URL:-https://ntfy.sh/HealthAlerts}"
+  local url="${NTFY_URL:-}"
   [[ -z "${url}" ]] && return 0
   curl -s --max-time 5 \
     -H "Title: ${title}" \
