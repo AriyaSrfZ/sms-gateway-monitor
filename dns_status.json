@@ -1,7 +1,7 @@
 {
   "domain": "sms.persiafava.com",
   "expected_ip": "185.49.84.46",
-  "updated_at": "2026-10-31 17:17:54",
+  "updated_at": "2026-11-25 15:09:45",
   "resolvers": [
     {
       "isp_name": "Begzar",
@@ -9,7 +9,7 @@
       "resolved_ip": "185.49.84.46",
       "status": "ok",
       "message": "Resolved correctly",
-      "checked_at": "2026-10-31 17:17:54"
+      "checked_at": "2026-11-25 15:09:45"
     },
     {
       "isp_name": "Shecan-2",
@@ -17,7 +17,7 @@
       "resolved_ip": "185.49.84.46",
       "status": "ok",
       "message": "Resolved correctly",
-      "checked_at": "2026-10-31 17:17:54"
+      "checked_at": "2026-11-25 15:09:45"
     },
     {
       "isp_name": "Shecan-1",
@@ -25,7 +25,7 @@
       "resolved_ip": "185.49.84.46",
       "status": "ok",
       "message": "Resolved correctly",
-      "checked_at": "2026-10-31 17:17:54"
+      "checked_at": "2026-11-25 15:09:45"
     },
     {
       "isp_name": "Cloudflare",
@@ -33,7 +33,7 @@
       "resolved_ip": "185.49.84.46",
       "status": "ok",
       "message": "Resolved correctly",
-      "checked_at": "2026-10-31 17:17:54"
+      "checked_at": "2026-11-25 15:09:45"
     },
     {
       "isp_name": "Bertina-NS",
@@ -41,7 +41,7 @@
       "resolved_ip": "185.49.84.46",
       "status": "ok",
       "message": "Resolved correctly",
-      "checked_at": "2026-10-31 17:17:54"
+      "checked_at": "2026-11-25 15:09:45"
     },
     {
       "isp_name": "Electro-1",
@@ -49,7 +49,7 @@
       "resolved_ip": "185.49.84.46",
       "status": "ok",
       "message": "Resolved correctly",
-      "checked_at": "2026-10-31 17:17:54"
+      "checked_at": "2026-11-25 15:09:45"
     },
     {
       "isp_name": "Electro-2",
@@ -57,7 +57,7 @@
       "resolved_ip": "185.49.84.46",
       "status": "ok",
       "message": "Resolved correctly",
-      "checked_at": "2026-10-31 17:17:54"
+      "checked_at": "2026-11-25 15:09:45"
     },
     {
       "isp_name": "TCI-Backup",
@@ -65,7 +65,7 @@
       "resolved_ip": "185.49.84.46",
       "status": "ok",
       "message": "Resolved correctly",
-      "checked_at": "2026-10-31 17:17:54"
+      "checked_at": "2026-11-25 15:09:45"
     },
     {
       "isp_name": "OpenDNS",
@@ -73,7 +73,15 @@
       "resolved_ip": "185.49.84.46",
       "status": "ok",
       "message": "Resolved correctly",
-      "checked_at": "2026-10-31 17:17:54"
+      "checked_at": "2026-11-25 15:09:45"
+    },
+    {
+      "isp_name": "Level3",
+      "dns_server": "4.2.2.4",
+      "resolved_ip": "185.49.84.46",
+      "status": "ok",
+      "message": "Resolved correctly",
+      "checked_at": "2026-11-25 15:09:45"
     },
     {
       "isp_name": "Quad9",
@@ -81,7 +89,7 @@
       "resolved_ip": "185.49.84.46",
       "status": "ok",
       "message": "Resolved correctly",
-      "checked_at": "2026-10-31 17:17:54"
+      "checked_at": "2026-11-25 15:09:45"
     },
     {
       "isp_name": "TCI-Tehran",
@@ -89,7 +97,7 @@
       "resolved_ip": "185.49.84.46",
       "status": "ok",
       "message": "Resolved correctly",
-      "checked_at": "2026-10-31 17:17:54"
+      "checked_at": "2026-11-25 15:09:45"
     },
     {
       "isp_name": "MCI-Data",
@@ -97,7 +105,7 @@
       "resolved_ip": "185.49.84.46",
       "status": "ok",
       "message": "Resolved correctly",
-      "checked_at": "2026-10-31 17:17:54"
+      "checked_at": "2026-11-25 15:09:45"
     },
     {
       "isp_name": "Google",
@@ -105,7 +113,7 @@
       "resolved_ip": "185.49.84.46",
       "status": "ok",
       "message": "Resolved correctly",
-      "checked_at": "2026-10-31 17:17:54"
+      "checked_at": "2026-11-25 15:09:45"
     },
     {
       "isp_name": "TCI-Fars",
@@ -113,7 +121,7 @@
       "resolved_ip": "185.49.84.46",
       "status": "ok",
       "message": "Resolved correctly",
-      "checked_at": "2026-10-31 17:17:54"
+      "checked_at": "2026-11-25 15:09:45"
     }
   ]
 }
