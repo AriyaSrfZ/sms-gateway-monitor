@@ -1,9 +1,14 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-ENV_FILE="${HOME}/.pfg-monitor.env"
-LOG_FILE="${HOME}/pfg-notify.log"
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+ENV_FILE="${ENV_FILE:-${HOME}/.pfg-monitor.env}"
+LOG_FILE="${LOG_FILE:-${HOME}/pfg-notify.log}"
+JSON_FILE="${SCRIPT_DIR}/dns_status.json"
+DNS_STATE_DIR="${HOME}/.pfg-dns-state"
 TIMEOUT=10
+
+mkdir -p "${DNS_STATE_DIR}"
 
 declare -A SERVICES=(
   ["SMS Gateway"]="https://sms.persiafava.com/webservice/rest/"
@@ -13,11 +18,13 @@ declare -A SERVICES=(
 
 NTFY_SERVER=""
 NTFY_TOPIC=""
-TCI_LOG_ONLY="false"
 [[ -f "${ENV_FILE}" ]] && source "${ENV_FILE}"
 
-NTFY_URL=""
-[[ -n "${NTFY_SERVER}" && -n "${NTFY_TOPIC}" ]] && NTFY_URL="${NTFY_SERVER}/${NTFY_TOPIC}"
+NTFY_URL="${NTFY_URL:-}"
+if [[ -z "${NTFY_URL}" && -n "${NTFY_SERVER:-}" && -n "${NTFY_TOPIC:-}" ]]; then
+  NTFY_URL="${NTFY_SERVER}/${NTFY_TOPIC}"
+fi
+NTFY_URL="${NTFY_URL:-https://ntfy.sh/HealthAlerts}"
 
 timestamp() { TZ='Asia/Tehran' date '+%Y-%m-%d %H:%M:%S'; }
 log()       { echo "[$(timestamp)] $*" >> "${LOG_FILE}"; }
@@ -26,12 +33,23 @@ notify() {
   local title="$1" msg="$2" priority="${3:-high}" tags="${4:-warning}"
   local url="${NTFY_URL:-}"
   [[ -z "${url}" ]] && return 0
-  curl -s --max-time 5 \
+
+  if ! curl -s --max-time 5 \
     -H "Title: ${title}" \
     -H "Priority: ${priority}" \
     -H "Tags: ${tags}" \
     -d "${msg}" \
-    "${url}" > /dev/null 2>&1 || true
+    "${url}" > /dev/null 2>&1; then
+    local proxy="${HTTP_PROXY:-${PROXY_URL:-}}"
+    if [[ -n "${proxy}" ]]; then
+      curl -s --max-time 5 -x "${proxy}" \
+        -H "Title: ${title}" \
+        -H "Priority: ${priority}" \
+        -H "Tags: ${tags}" \
+        -d "${msg}" \
+        "${url}" > /dev/null 2>&1 || true
+    fi
+  fi
 }
 
 check_service() {
@@ -45,6 +63,16 @@ check_service() {
     --connect-timeout 5 --max-time "${TIMEOUT}" -L "${url}" 2>/dev/null || echo "000")
   end=$(date +%s%3N)
   elapsed=$(( end - start ))
+
+  # Quick retry on transient failure to prevent false alarms
+  if [[ "${http_code}" == "000" || "${http_code}" =~ ^5 ]]; then
+    sleep 2
+    start=$(date +%s%3N)
+    http_code=$(curl -s -o /dev/null -w "%{http_code}" \
+      --connect-timeout 5 --max-time "${TIMEOUT}" -L "${url}" 2>/dev/null || echo "000")
+    end=$(date +%s%3N)
+    elapsed=$(( end - start ))
+  fi
 
   if   [[ "${http_code}" == "000" ]];       then status="DOWN"
   elif [[ "${http_code}" =~ ^[23] ]];       then status="OK"
@@ -70,16 +98,12 @@ check_service() {
 }
 
 # ── DNS / IP Resolution Check ──────────────────────────────────────
-DNS_DOMAIN="sms.persiafava.com"
-DNS_EXPECTED_IP="185.49.84.46"
+DNS_DOMAIN="${GATEWAY_DOMAIN:-sms.persiafava.com}"
+DNS_EXPECTED_IP="${GATEWAY_EXPECTED_IP:-185.49.84.46}"
 DNS_TIMEOUT=3
+# Alert ONLY if MORE THAN 10 resolvers failed to see target IP
+SYSTEMIC_DNS_THRESHOLD=10
 
-# Anti-flap state tracking: 20 minutes debounce (4 consecutive 5-min checks)
-DNS_FAIL_THRESHOLD=4
-DNS_STATE_DIR="${HOME}/.pfg-dns-state"
-mkdir -p "${DNS_STATE_DIR}"
-
-# Expanded Iranian ISPs & Public Resolvers
 declare -A DNS_SERVERS=(
   ["TCI-Tehran"]="217.218.155.155"
   ["TCI-Backup"]="217.218.127.127"
@@ -95,126 +119,115 @@ declare -A DNS_SERVERS=(
   ["Google"]="8.8.8.8"
   ["Quad9"]="9.9.9.9"
   ["OpenDNS"]="208.67.222.222"
+  ["Level3"]="4.2.2.4"
 )
 
-check_dns_resolution() {
-  local failed_isps=()
-  local recovered_isps=()
-  local has_non_tci_failure=false
-  local has_mismatch=false
+# Robust resolver query: UDP -> TCP retry -> UDP retry to prevent false timeout
+query_resolver() {
+  local dns_ip="$1"
+  local bind_opt=("$@")
+  bind_opt=("${bind_opt[@]:1}")
 
-  # Detect physical interface IP to bypass local VPN/TUN fake-IP (e.g. Clash/mihomo)
+  local ans=""
+  ans=$(dig "${bind_opt[@]}" @"$dns_ip" "$DNS_DOMAIN" A +short \
+    +time=$DNS_TIMEOUT +tries=2 2>/dev/null \
+    | grep -E '^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$' \
+    | head -n 1 || true)
+
+  if [[ -z "$ans" ]]; then
+    sleep 1
+    # Try TCP fallback to eliminate UDP packet loss false positives
+    ans=$(dig "${bind_opt[@]}" @"$dns_ip" "$DNS_DOMAIN" A +short \
+      +time=4 +tcp 2>/dev/null \
+      | grep -E '^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$' \
+      | head -n 1 || true)
+  fi
+
+  if [[ -z "$ans" ]]; then
+    ans=$(dig "${bind_opt[@]}" @"$dns_ip" "$DNS_DOMAIN" A +short \
+      +time=4 +tries=2 2>/dev/null \
+      | grep -E '^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$' \
+      | head -n 1 || true)
+  fi
+
+  echo "$ans"
+}
+
+check_dns_resolution() {
+  local unseen_isps=()
+  local telemetry_lines=()
+  local total_resolvers=${#DNS_SERVERS[@]}
+
   local physical_ip bind_opt=()
   physical_ip=$(ip -4 route show table main default 2>/dev/null | grep -oP 'src \K[0-9.]+' | head -n 1 || true)
   [[ -n "${physical_ip}" ]] && bind_opt=(-b "${physical_ip}")
 
   for isp in "${!DNS_SERVERS[@]}"; do
     local dns_ip="${DNS_SERVERS[$isp]}"
-    local is_tci=false
-    [[ "$isp" == TCI-* ]] && is_tci=true
-
-    # Probe with quick retry to prevent single transient UDP packet loss false alarms
     local resolved
-    resolved=$(dig "${bind_opt[@]}" @"$dns_ip" "$DNS_DOMAIN" A +short \
-      +time=$DNS_TIMEOUT +tries=2 2>/dev/null \
-      | grep -E '^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$' \
-      | head -n 1 || true)
+    resolved=$(query_resolver "$dns_ip" "${bind_opt[@]}")
+
+    local rec_status="ok"
+    local rec_msg="Resolved correctly"
 
     if [[ -z "$resolved" ]]; then
-      sleep 1
-      resolved=$(dig "${bind_opt[@]}" @"$dns_ip" "$DNS_DOMAIN" A +short \
-        +time=$DNS_TIMEOUT +tries=2 2>/dev/null \
-        | grep -E '^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$' \
-        | head -n 1 || true)
-    fi
-
-    local fail_file="${DNS_STATE_DIR}/${isp}.fails"
-    local alert_file="${DNS_STATE_DIR}/${isp}.alerted"
-
-    if [[ -z "$resolved" ]]; then
-      # Resolver timed out
-      local fails=0
-      [[ -f "$fail_file" ]] && fails=$(cat "$fail_file" 2>/dev/null || echo 0)
-      fails=$(( fails + 1 ))
-      echo "$fails" > "$fail_file"
-
-      # Check if threshold reached (20 minutes = 4 consecutive cycles)
-      if (( fails >= DNS_FAIL_THRESHOLD )); then
-        if [[ "$is_tci" == true && "${TCI_LOG_ONLY,,}" == "true" ]]; then
-          log "DNS TCI-LOG-ONLY — $isp ($dns_ip): timeout for ${fails} checks (>=20m), push alert suppressed"
-        else
-          local now_ts last_alert=0
-          now_ts=$(date +%s)
-          [[ -f "$alert_file" ]] && last_alert=$(cat "$alert_file" 2>/dev/null || echo 0)
-
-          # Notify ONCE on initial failure. Only re-notify if down for >= 1 hour (3600s)
-          if (( last_alert == 0 )) || (( now_ts - last_alert >= 3600 )); then
-            failed_isps+=("$isp ($dns_ip): TIMEOUT (${fails} cycles / $(( fails * 5 ))m)")
-            [[ "$is_tci" == false ]] && has_non_tci_failure=true
-            echo "$now_ts" > "$alert_file"
-          else
-            log "DNS TIMEOUT PERSISTS — $isp ($dns_ip): ${fails} cycles ($(( fails * 5 ))m), suppressed (alerted $(( (now_ts - last_alert) / 60 ))m ago)"
-          fi
-        fi
-      else
-        log "DNS DEBOUNCE — $isp ($dns_ip): timeout count ${fails}/${DNS_FAIL_THRESHOLD} (debouncing for 20m threshold)"
-      fi
-
+      rec_status="timeout"
+      rec_msg="Resolver timed out"
+      unseen_isps+=("$isp ($dns_ip): TIMEOUT")
     elif [[ "$resolved" != "$DNS_EXPECTED_IP" ]]; then
-      # Critical IP MISMATCH — immediate alert, zero debounce delay
-      has_mismatch=true
-      [[ "$is_tci" == false ]] && has_non_tci_failure=true
-      failed_isps+=("$isp ($dns_ip): CRITICAL MISMATCH (got $resolved, expected $DNS_EXPECTED_IP)")
-      log "DNS MISMATCH — $isp ($dns_ip): got $resolved, expected $DNS_EXPECTED_IP"
-
-    else
-      # Resolution succeeded
-      if [[ -f "$alert_file" ]]; then
-        recovered_isps+=("$isp ($dns_ip)")
-      fi
-      rm -f "$fail_file" "$alert_file"
+      rec_status="mismatch"
+      rec_msg="Got $resolved, expected $DNS_EXPECTED_IP"
+      unseen_isps+=("$isp ($dns_ip): MISMATCH (got $resolved, expected $DNS_EXPECTED_IP)")
     fi
+
+    telemetry_lines+=("${isp}|${dns_ip}|${resolved:-TIMEOUT}|${rec_status}|${rec_msg}")
   done
 
-  # Send recovery alerts if previously failing resolvers came back
-  if [ ${#recovered_isps[@]} -gt 0 ]; then
-    local rec_msg="✅ DNS Recovery for ${DNS_DOMAIN}:"
-    for r in "${recovered_isps[@]}"; do
-      rec_msg+=$'\n'"• ${r} resolved correctly"
-    done
-    log "DNS RECOVERY — ${recovered_isps[*]}"
-    notify "✅ DNS Resolved" "${rec_msg}" "low" "white_check_mark,dns"
+  # Always update telemetry JSON for dashboard
+  if [[ -f "${SCRIPT_DIR}/update_dns_json.py" ]]; then
+    printf "%s\n" "${telemetry_lines[@]}" | python3 "${SCRIPT_DIR}/update_dns_json.py" "${JSON_FILE}" 2>/dev/null || true
   fi
 
-  # Send failure alerts if any threshold has been breached
-  if [ ${#failed_isps[@]} -gt 0 ]; then
-    local alert_title alert_priority alert_tags
-    if [[ "$has_mismatch" == true ]]; then
-      alert_priority="urgent"
-      alert_title="🚨 CRITICAL: DNS IP Mismatch on ${DNS_DOMAIN}"
-      alert_tags="rotating_light,dns"
-    elif [[ "$has_non_tci_failure" == true ]]; then
-      alert_priority="high"
-      alert_title="⚠️ DNS Alert: Resolver failure(s) (>=20m)"
-      alert_tags="warning,dns"
+  local unseen_count=${#unseen_isps[@]}
+  local alert_file="${DNS_STATE_DIR}/systemic_dns.alerted"
+
+  # Alert ONLY if MORE THAN 10 resolvers failed to see target IP
+  if (( unseen_count > SYSTEMIC_DNS_THRESHOLD )); then
+    local now_ts last_alert=0
+    now_ts=$(date +%s)
+    [[ -f "$alert_file" ]] && last_alert=$(cat "$alert_file" 2>/dev/null || echo 0)
+
+    if (( last_alert == 0 )) || (( now_ts - last_alert >= 3600 )); then
+      local alert_title="🚨 CRITICAL: DNS Outage on ${DNS_DOMAIN} (${unseen_count}/${total_resolvers} Unseen)"
+      local msg="Critical DNS propagation drop for ${DNS_DOMAIN}!
+Expected IP: ${DNS_EXPECTED_IP}
+More than 10 resolvers (${unseen_count}/${total_resolvers}) cannot see the gateway IP!
+
+Failed/Unseen Resolvers:
+$(printf '• %s\n' "${unseen_isps[@]}")"
+
+      notify "${alert_title}" "${msg}" "urgent" "rotating_light,dns"
+      echo "$now_ts" > "$alert_file"
+      log "DNS SYSTEMIC ALERT SENT — ${unseen_count}/${total_resolvers} resolvers did not see ${DNS_EXPECTED_IP}"
     else
-      # All failures are TCI timeouts — low priority notification
-      alert_priority="low"
-      alert_title="ℹ️ TCI DNS Latency (20m+ Timeout)"
-      alert_tags="information,dns"
+      log "DNS SYSTEMIC ALERT PERSISTS — ${unseen_count}/${total_resolvers} unseen, suppressed (alerted $(( (now_ts - last_alert) / 60 ))m ago)"
     fi
 
-    local msg="DNS Alert for ${DNS_DOMAIN}
-Expected IP: ${DNS_EXPECTED_IP}
-Affected Resolvers (${#failed_isps[@]}):"
-    for err in "${failed_isps[@]}"; do
-      msg+=$'\n'"• ${err}"
-    done
-
-    log "DNS ALERT for ${DNS_DOMAIN} [Priority: ${alert_priority}] | ${failed_isps[*]}"
-    notify "${alert_title}" "${msg}" "${alert_priority}" "${alert_tags}"
   else
-    log "DNS OK — all active ISPs resolved ${DNS_DOMAIN} to ${DNS_EXPECTED_IP}"
+    # 10 or fewer unseen: within tolerated threshold
+    if [[ -f "$alert_file" ]]; then
+      local rec_msg="✅ DNS Propagation Recovered for ${DNS_DOMAIN}:
+Systemic outage cleared. Currently ${unseen_count}/${total_resolvers} unseen (tolerated threshold <= ${SYSTEMIC_DNS_THRESHOLD})."
+      notify "✅ DNS Resolved" "${rec_msg}" "low" "white_check_mark,dns"
+      rm -f "$alert_file"
+      log "DNS RECOVERY — Systemic outage recovered. Unseen: ${unseen_count}/${total_resolvers}"
+    fi
+
+    if (( unseen_count > 0 )); then
+      log "DNS TOLERATED — ${unseen_count}/${total_resolvers} resolvers did not see ${DNS_EXPECTED_IP} (threshold is >${SYSTEMIC_DNS_THRESHOLD}). Push alert suppressed."
+    else
+      log "DNS OK — all ${total_resolvers} active ISPs resolved ${DNS_DOMAIN} to ${DNS_EXPECTED_IP}"
+    fi
   fi
 }
 

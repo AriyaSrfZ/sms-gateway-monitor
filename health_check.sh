@@ -25,7 +25,6 @@ GREEN='\033[0;32m'
 YELLOW='\033[1;33m'
 NC='\033[0m'
 
-unset http_proxy https_proxy HTTP_PROXY HTTPS_PROXY
 
 # save_to_db <service> <status> <http_code> <latency_ms> <message>
 save_to_db() {
@@ -47,7 +46,6 @@ save_to_db() {
 send_alert() {
     [[ -z "$NTFY_SERVER" || -z "$NTFY_TOPIC" ]] && return 0
     curl -s -X POST "$NTFY_SERVER/$NTFY_TOPIC" \
-        --noproxy '*' \
         -H "Title: SMS Monitor Alert" \
         -H "Priority: high" \
         -H "Tags: warning" \
@@ -66,11 +64,12 @@ for service in "${!SERVICES[@]}"; do
     start_time=$(date +%s%3N)
 
     set +e
-    http_code=$(curl -s --noproxy '*' \
+    http_code=$(curl -s \
+        --connect-timeout 5 \
         --max-time 10 \
         -o /dev/null \
         -w '%{http_code}' \
-        "$url" 2>/dev/null)
+        -L "$url" 2>/dev/null)
     curl_exit=$?
     set -e
 

@@ -27,7 +27,7 @@ services:
       POSTGRES_USER: pfg
       POSTGRES_PASSWORD: GAPGPTMASKTOKENd1f44zqzkv8X0X
     ports:
-      - "127.0.0.1:5432:5432"
+      - "127.0.0.1:${POSTGRES_PORT:-5433}:5432"
     volumes:
       - pg_data:/var/lib/postgresql/data
       - ./init.sql:/docker-entrypoint-initdb.d/init.sql:ro
@@ -43,7 +43,7 @@ services:
     image: metabase/metabase:v0.50.4
     container_name: pfg-metabase
     ports:
-      - "127.0.0.1:3000:3000"
+      - "127.0.0.1:${METABASE_PORT:-3005}:3000"
     environment:
       MB_DB_TYPE: postgres
       MB_DB_HOST: postgres
